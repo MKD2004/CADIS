@@ -98,7 +98,7 @@ hybrid search. HNSW stays the search engine; the tree guides it
 | 0 — Foundation | Package split, config, tests, evaluation set, CI, V1 scale fixes | ✅ Done |
 | 1 — Ingestion and storage | Stored collections, background jobs, section tree, section-aware chunking, tenancy, Library page | ✅ Done |
 | 2 — Better retrieval | ChromaDB + BM25 hybrid, cross-encoder re-ranker, section soft filter, `/search` + `/query` | ✅ Done |
-| 3 — Generated answers | LLM claims with citations, two checks, Python calculator | Next |
+| 3 — Generated answers | LLM claims with citations, two checks, Python calculator | In progress (LLM client done: Gemini → Groq, free tiers) |
 | 4 — Cross-document | Query planner: multi-hop, comparison, section-targeted sub-questions | Planned |
 | 5 — Analysis rework | Stored per-document results, coreference, entity index | Planned |
 | 6 — Scale and deploy | Persistent storage, ONNX on CPU, auth, limits, monitoring | Planned |
@@ -392,6 +392,20 @@ brackets are still accepted.
 | `CADIS_RUN_WORKER` | Backend | Start the background job worker with the app (default `true`) |
 | `CADIS_RERANK_MODEL` / `CADIS_USE_RERANKER` / `CADIS_RERANK_CANDIDATES` | Backend | Cross-encoder re-ranker (default `ms-marco-MiniLM-L-6-v2`, on, 20 candidates) |
 | `CADIS_SECTION_FILTER` | Backend | Use section names in questions as a soft filter (default `true`) |
+| `CADIS_LLM_PROVIDER` / `CADIS_LLM_MODEL` / `CADIS_LLM_API_KEY` | Backend | LLM for generated answers (Phase 3): `gemini`, `groq` or `openai` (+ `CADIS_LLM_BASE_URL`). Unset → extractive answers only |
+| `CADIS_LLM_FALLBACK_PROVIDER` / `_MODEL` / `_API_KEY` | Backend | Second provider, used when the first is rate-limited or down (e.g. `groq`) |
+
+**Generated answers on free API keys** ([ADR-019](DECISIONS.md#adr-019--llm-provider)).
+Get a free key from [Google AI Studio](https://aistudio.google.com/apikey) and from
+[Groq](https://console.groq.com/keys), copy `.env.example` to `.env`, fill in the keys,
+then pick model names from what your keys can use:
+
+```bash
+python backend/scripts/llm_check.py --models   # lists models, sends one test request per provider
+```
+
+`/health` shows which providers are active. The question and the retrieved text are sent
+to Google / Groq, and free tiers may use that data — don't use them with private documents.
 
 Tuning values (passage size, QA window, NER window, summary chunk size, job leases, …)
 are listed in `config.py`, each overridable the same way.
@@ -431,7 +445,7 @@ CADIS/
 │   │   ├── config.py       # all settings (pydantic-settings)
 │   │   ├── api/            # V2 collections / documents / jobs, health, V1 endpoints (legacy.py)
 │   │   ├── analysis/       # the six modules: preprocessing, embeddings view, NER, ambiguity, summary
-│   │   ├── answer/         # extractive QA (RoBERTa span decoding, passage cache)
+│   │   ├── answer/         # extractive QA (RoBERTa span decoding), LLM client (Gemini → Groq)
 │   │   ├── ingest/         # parse → clean → section tree → chunks; ingest job, upload service
 │   │   ├── index/          # VectorStore (ChromaDB) and FTS5 keyword search
 │   │   ├── retrieval/      # hybrid search, RRF, re-rank, section filter, small-to-big expansion

@@ -45,7 +45,7 @@ Related: [`ARCHITECTURE_V2.md`](ARCHITECTURE_V2.md) (how it fits together) ·
 | [016](#adr-016--pymupdf-for-pdf-parsing) | PyMuPDF for PDF parsing | Accepted |
 | [017](#adr-017--generated-answers-are-structured-claims-checked-twice) | Generated answers are structured claims, checked twice | Accepted |
 | [018](#adr-018--the-llm-never-does-arithmetic) | The LLM never does arithmetic | Accepted |
-| [019](#adr-019--llm-provider) | LLM provider | **Open** |
+| [019](#adr-019--llm-provider) | LLM provider: free hosted tiers — Gemini, Groq as fallback | Accepted |
 | [020](#adr-020--production-storage) | Production storage | **Open** |
 | [021](#adr-021--configuration-with-pydantic-settings) | Configuration with pydantic-settings | Accepted |
 | [022](#adr-022--testing-and-evaluation-strategy) | Testing and evaluation strategy | Accepted |
@@ -579,7 +579,7 @@ list, keep evaluation in Python.
 
 ## ADR-019 — LLM provider
 
-- **Status:** **Open** · **Date:** 2026-11-09 · **Needed by:** Phase 3
+- **Status:** Accepted · **Date:** 2026-11-09, decided 2026-11-10 · **Needed by:** Phase 3
 
 **Current default.** No LLM configured → **extractive mode only** (V1 behaviour). All code
 calls the LLM through `answer/llm.py` (`LLMClient` interface), so the choice does not
@@ -597,6 +597,40 @@ affect other code.
 
 **Leaning:** hosted for quality and a smooth demo, keeping a local implementation of the
 same interface. Record the final choice here (change status to Accepted) before Phase 3.
+
+**Decision 2026-11-10 (Phase 3, task 3.1).** **Hosted, on free tiers only: Google Gemini
+(AI Studio) as primary, Groq as fallback.** Status → Accepted.
+
+- **Why hosted, not local:** a local 1.5B–3B model would compete for RAM and CPU with
+  MiniLM, the cross-encoder and the NLI model on the same CPU (re-ranking alone is ~85 %
+  of query time, ADR-010).
+- **Why free tiers:** the project must run without paying for an API key. Claude has no
+  free API tier (Haiku 5.5 is cheap but not free), so it is not used for now.
+- **Why Gemini first:** free with no billing account, large context, JSON output. **Why
+  Groq as fallback:** free with no card (about 30 requests/min, 1,000/day and a daily
+  token cap per model in November 2026), fast, open models. OpenRouter `:free` (50
+  requests/day) and Cerebras (now needs a payment method) were rejected.
+- **One implementation:** both providers expose **OpenAI-compatible** chat endpoints, so
+  `answer/llm.py` has a single `OpenAICompatibleClient` plus a `FallbackClient`. Any
+  failure of the primary (429, 5xx, timeout, bad reply, bad key) moves to the next
+  provider; if all fail the caller falls back to extractive mode (task 3.2). A third
+  provider, paid or not, is a settings change (`CADIS_LLM_PROVIDER=openai` +
+  `CADIS_LLM_BASE_URL`).
+- **No default model name:** free-tier model IDs change often, so `CADIS_LLM_MODEL` must
+  be set; `scripts/llm_check.py --models` lists what a key can use.
+
+**Consequences.**
+- **Privacy:** question and retrieved chunk text are sent to Google or Groq. Free-tier
+  terms may allow the provider to use that data, so do not use the free tiers with
+  private documents. A paid tier or a local model behind the same interface is the fix.
+- **Limits are not ours:** free quotas change without notice and are shared by all users
+  of the deployment. Answers can drop to extractive mode when both are exhausted.
+- **Non-determinism:** outputs (and so eval scores) can vary between runs and when a
+  provider changes its model; record the model IDs with each eval result.
+- `httpx` becomes a runtime dependency.
+
+**Revisit if** free limits block normal use or the eval, documents become private, or a
+provider drops its free tier.
 
 ---
 

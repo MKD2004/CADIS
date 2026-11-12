@@ -184,3 +184,9 @@ The architecture V1 is based on. Frontend rebuilt in Next.js; backend became
 |---|---|---|---|---|---|
 | `8b7d0e8` | 2026-11-10 | feat(retrieval) | add hybrid search, re-ranking, section soft filter and /search, /query | `backend/cadis/retrieval/`, `answer/service.py`, `api/query.py`, `index/exact.py`, `models/embedding.py`, tests | New model downloaded on first query: `cross-encoder/ms-marco-MiniLM-L-6-v2` (~90 MB). Re-ranking is ~85% of query time; `CADIS_RERANK_CANDIDATES` (default 20) trades speed for quality, `CADIS_USE_RERANKER=false` turns it off. Wrong section matches → `retrieval/sections.py` cue rules; `CADIS_SECTION_FILTER=false` disables the filter. ADR-009/010/012/028. |
 | `8fc3b7d` | 2026-11-10 | feat(eval) | evaluate the V2 pipeline at scale and save the Phase 2 results | `backend/scripts/eval.py`, `bench_retrieval.py`, `wikitext.py`, `data/eval/`, `requirements-dev.txt` | `eval.py` now defaults to the V2 pipeline (`--pipeline v1` reproduces phase0). `--distractors` downloads WikiText-2 to the HF cache (needs pyarrow). Re-ingesting 18,765 chunks takes ~9 min with MiniLM; use `--data-dir` to reuse a store. The bge-base comparison was stopped for low memory. |
+| `6ba0ce4` | 2026-11-10 | docs | mark Phase 2 done with the retrieval measurements | `CHECKLIST.md`, `ARCHITECTURE_V2.md`, `DECISIONS.md`, `README.md`, `COMMIT_HISTORY.md` | Docs only. ✅ known-good point (end of Phase 2). |
+
+## V2 — Phase 3: Generated answers with citations
+
+| Hash | Date | Type | Message | Area | Notes |
+|---|---|---|---|---|---|

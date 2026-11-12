@@ -6,8 +6,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))   # make `fakes` importable
 
-from cadis.answer import extractive  # noqa: E402
-from cadis.config import get_settings  # noqa: E402
+from cadis.answer import extractive, llm  # noqa: E402
+from cadis.config import Settings, get_settings  # noqa: E402
 
 _ENV_PREFIXES = ("CADIS_",)
 _LEGACY_ENV = ("QA_MODEL", "SUM_MODEL", "NER_MODEL", "EMB_MODEL", "FRONTEND_URL")
@@ -22,12 +22,16 @@ def clean_state(monkeypatch, tmp_path):
     for key in list(os.environ):
         if key.startswith(_ENV_PREFIXES) or key in _LEGACY_ENV:
             monkeypatch.delenv(key, raising=False)
+    # Never read a developer's .env (it may hold real LLM keys).
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
     monkeypatch.setenv("CADIS_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("CADIS_RUN_WORKER", "false")
     get_settings.cache_clear()
+    llm.get_llm_client.cache_clear()
     extractive.passage_cache.clear()
     yield
     get_settings.cache_clear()
+    llm.get_llm_client.cache_clear()
     extractive.passage_cache.clear()
 
 

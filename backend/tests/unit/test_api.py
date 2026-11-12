@@ -37,7 +37,10 @@ def client(monkeypatch):
 
 
 def test_health(client):
-    assert client.get("/health").json() == {"status": "ok", "service": "CADIS API v2.1"}
+    assert client.get("/health").json() == {
+        "status": "ok", "service": "CADIS API v2.1",
+        "llm": {"enabled": False, "mode": "extractive"},
+    }
 
 
 def test_cors_allows_known_origin_only(client):

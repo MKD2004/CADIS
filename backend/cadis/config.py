@@ -11,7 +11,7 @@ No other module should call ``os.getenv`` — import ``get_settings()`` instead.
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -98,6 +98,24 @@ class Settings(BaseSettings):
     section_filter: bool = Field(True, validation_alias=_env("SECTION_FILTER"))
     section_whole_max_tokens: int = Field(400, validation_alias=_env("SECTION_WHOLE_MAX_TOKENS"))
     expand_neighbours: int = Field(1, validation_alias=_env("EXPAND_NEIGHBOURS"))
+
+    # ── LLM for generated answers (Phase 3; ADR-019) ───────────────────────────
+    # Empty provider → no LLM → extractive mode only. Providers: "gemini",
+    # "groq", or "openai" (any OpenAI-compatible endpoint; needs llm_base_url).
+    # The model has no default on purpose: free-tier model names change often,
+    # so it must be set explicitly (see README "Generated answers").
+    llm_provider: str = Field("", validation_alias=_env("LLM_PROVIDER"))
+    llm_model: str = Field("", validation_alias=_env("LLM_MODEL"))
+    llm_api_key: SecretStr = Field(SecretStr(""), validation_alias=_env("LLM_API_KEY"))
+    llm_base_url: str = Field("", validation_alias=_env("LLM_BASE_URL"))        # overrides the preset
+    # Used when the primary is rate-limited, down or times out (free tiers hit limits).
+    llm_fallback_provider: str = Field("", validation_alias=_env("LLM_FALLBACK_PROVIDER"))
+    llm_fallback_model: str = Field("", validation_alias=_env("LLM_FALLBACK_MODEL"))
+    llm_fallback_api_key: SecretStr = Field(SecretStr(""), validation_alias=_env("LLM_FALLBACK_API_KEY"))
+    llm_fallback_base_url: str = Field("", validation_alias=_env("LLM_FALLBACK_BASE_URL"))
+    llm_timeout_seconds: float = Field(30.0, validation_alias=_env("LLM_TIMEOUT_SECONDS"))
+    llm_max_tokens: int = Field(2048, validation_alias=_env("LLM_MAX_TOKENS"))
+    llm_temperature: float = Field(0.0, validation_alias=_env("LLM_TEMPERATURE"))
 
     # ── Background jobs (ADR-013) ──────────────────────────────────────────────
     run_worker: bool = Field(True, validation_alias=_env("RUN_WORKER"))   # in-process worker

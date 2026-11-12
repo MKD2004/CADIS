@@ -198,11 +198,17 @@ numeric 0.00, comparison 0.10, unanswerable correctly declined 0.60. These are P
 
 ## Phase 3 — Generated answers with citations  *(effort M–L)*
 
-**Decide first:** ADR-019 LLM provider (hosted vs local).
+**Decided:** ADR-019 — free hosted tiers, Gemini primary, Groq fallback (2026-11-10).
 
 ### Tasks
 
-- [ ] **3.1 Choose the LLM** and put it behind `answer/llm.py` (`LLMClient`); `CADIS_LLM_*` settings; extractive mode when unset
+- [x] **3.1 Choose the LLM** and put it behind `answer/llm.py` (`LLMClient`); `CADIS_LLM_*` settings; extractive mode when unset
+  - [x] `OpenAICompatibleClient` (Gemini / Groq presets, or any `openai` base URL) + `FallbackClient` (primary → fallback on any failure)
+  - [x] Errors: `LLMUnavailable` (429 / 5xx / timeout / network, keeps `retry-after`) vs `LLMError` (bad key, bad reply); `LLMConfigError` for incomplete settings
+  - [x] `CADIS_LLM_*` and `CADIS_LLM_FALLBACK_*` settings; keys are `SecretStr`; no default model name
+  - [x] `/health` shows `llm: {enabled, mode, providers}` (never keys); `.env.example`
+  - [x] `scripts/llm_check.py` (`--models` lists what a key can use); `FakeLLM` for tests; 26 unit tests with `httpx.MockTransport`
+  - [x] Ran `llm_check.py` with real keys (2026-11-12): `gemini-3.5-flash` ok in ~1.9 s, Groq `openai/gpt-oss-120b` ok in ~1.3 s. `gemini-3.8-flash` and `3.7-flash` returned 503 "high demand"; `gemini-2.5-flash` is closed to new users
 - [ ] **3.2 Structured claims** (`answer/generative.py`)
   - [ ] Prompt with chunk IDs; JSON claims with citations + exact quotes (shape in CADIS V2 §5.4)
   - [ ] Rules: sources only, `not_in_documents`, one fact per claim, no arithmetic
@@ -321,6 +327,6 @@ numeric 0.00, comparison 0.10, unanswerable correctly declined 0.60. These are P
 | Decision | ADR | Needed by | Status |
 |---|---|---|---|
 | Embedding model (MiniLM / bge-small / bge-base) | 011 | Phase 2 | **Decided for now: MiniLM @ 200 tokens** (Phase 2 measurements); revisit when Phase 3 needs larger contexts; bge-base not yet measured |
-| LLM provider (hosted vs local) | 019 | Phase 3 | Open |
+| LLM provider (hosted vs local) | 019 | Phase 3 | **Decided: hosted free tiers — Gemini, Groq fallback** (2026-11-10) |
 | Production storage | 020 | First deployed V2 with real data | Open |
 | Coreference model | 025 | Phase 5 | Proposed |

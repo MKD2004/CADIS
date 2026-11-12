@@ -186,3 +186,23 @@ class FakeReranker:
             p = set(_TOKEN.findall(passage.lower()))
             out.append(float(len(q & p)))
         return out
+
+
+class FakeLLM:
+    """Stand-in for ``answer.llm.LLMClient``: returns queued replies in order
+    (or raises queued exceptions) and records every request."""
+
+    def __init__(self, replies=(), name="fake:llm"):
+        self.name = name
+        self.replies = list(replies)
+        self.requests = []
+
+    def complete(self, messages, *, json_mode=False, max_tokens=None, temperature=None):
+        from cadis.answer.llm import LLMResponse
+        self.requests.append({"messages": messages, "json_mode": json_mode})
+        if not self.replies:
+            raise AssertionError("FakeLLM: no reply queued")
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return LLMResponse(text=reply, provider="fake", model="llm", attempts=(self.name,))
