@@ -267,3 +267,65 @@ def test_large_k_is_not_capped_by_the_rerank_pool(col, monkeypatch):
     from cadis.config import get_settings
     monkeypatch.setattr(get_settings(), "rerank_candidates", 3)
     assert len(retrieve("the", [col[0]], k=12).hits) == 12
+
+
+# ── /query in generative mode (Phase 3, task 3.2) ──────────────────────────────
+
+def _cite_storage(messages):
+    """A FakeLLM reply citing whichever source label holds the Harlow Ridge storage text."""
+    import json
+    import re
+    user = messages[1]["content"]
+    label = next(m.group(1) for m in re.finditer(r"^\[(S\d+)\][^\n]*\n(.*?)(?=^\[S\d+\]|\Z)", user, re.S | re.M)
+                 if "1,100 megawatt-hours" in m.group(2))
+    return json.dumps({"status": "answered", "claims": [{
+        "text": "The Harlow Ridge battery can store 1,100 megawatt-hours.",
+        "citations": [{"source": label, "quote": "The system can store 1,100 megawatt-hours of energy"}]}]})
+
+
+def test_query_generative_returns_cited_claims(client, col, monkeypatch):
+    from cadis.answer import llm
+    from fakes import FakeLLM
+    fake = FakeLLM([_cite_storage])
+    monkeypatch.setattr(llm, "get_llm_client", lambda: fake)
+    body = client.post("/query", json={"question": "How much can the Harlow Ridge battery store?",
+                                       "mode": "generative"}).json()
+    assert body["status"] == "answered" and body["mode"] == "generative" and "fallback" not in body
+    assert body["answer_text"] == "The Harlow Ridge battery can store 1,100 megawatt-hours [1]."
+    cite = body["claims"][0]["citations"][0]
+    assert cite["quote_found"] and cite["section_path"] == "Storage" and cite["chunk_id"] in body["used_chunks"]
+    with session_scope() as s:
+        from cadis.storage.tables import Document, DocumentText
+        v = s.get(Document, cite["document_id"]).current_version
+        text = s.get(DocumentText, (cite["document_id"], v)).text
+    assert text[cite["char_start"]:cite["char_end"]] == cite["quote"]
+    assert body["timings_ms"]["generate"] >= 0 and body["llm"]["provider"] == "fake"
+
+
+def _extractive_finds_nothing(monkeypatch):
+    monkeypatch.setattr(registry, "get_qa_pipe", lambda: (None, None))
+    monkeypatch.setattr(extractive, "_best_span", lambda *a: (None, None))
+
+
+def test_query_generative_falls_back_without_an_llm(client, col, monkeypatch):
+    _extractive_finds_nothing(monkeypatch)
+    body = client.post("/query", json={"question": "Who won?", "mode": "generative"}).json()
+    assert body["mode"] == "extractive" and body["fallback"]["reason"] == "llm_not_configured"
+
+
+def test_query_generative_falls_back_when_the_llm_fails(client, col, monkeypatch):
+    from cadis.answer import llm
+    from fakes import FakeLLM
+    _extractive_finds_nothing(monkeypatch)
+    fake = FakeLLM([llm.LLMUnavailable("all busy", provider="fake", status=503)])
+    monkeypatch.setattr(llm, "get_llm_client", lambda: fake)
+    body = client.post("/query", json={"question": "How much can the battery store?", "mode": "generative"}).json()
+    assert body["mode"] == "extractive" and body["fallback"] == {"reason": "llm_error", "detail": "fake: all busy"}
+
+    fake.replies = ["{bad", "still bad"]
+    body = client.post("/query", json={"question": "How much can the battery store?", "mode": "generative"}).json()
+    assert body["fallback"]["reason"] == "invalid_reply" and len(fake.requests) == 3
+
+
+def test_query_rejects_unknown_modes(client):
+    assert client.post("/query", json={"question": "x", "mode": "creative"}).status_code == 422

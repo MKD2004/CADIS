@@ -11,8 +11,9 @@ where the code lives, and how data moves through the system.
 > `backend/cadis/`; V2 storage, ingestion, background jobs, the collections / documents /
 > jobs API and retrieval (hybrid + re-rank + section filter, `POST /search`, extractive
 > `POST /query`) run next to the V1 endpoints (`/api/*` from `api/legacy.py`).
-> Phase 3 has started: the LLM client (`answer/llm.py`, Gemini → Groq on free tiers) is
-> built; structured claims, checks and the calculator are not. The query planner
+> Phase 3 has started: the LLM client (`answer/llm.py`, Gemini → Groq on free tiers) and
+> structured claims (`answer/generative.py`, `POST /query` with `"mode": "generative"`)
+> are built; the support checks (NLI, number rule) and the calculator are not. The query planner
 > (Phase 4) is not built yet.
 > Section [11](#11-implementation-status) tracks what exists. Update that table as parts
 > are built; task-level progress is in [`CHECKLIST.md`](CHECKLIST.md).
@@ -490,6 +491,7 @@ development). Examples:
 | `CADIS_LLM_PROVIDER` / `CADIS_LLM_MODEL` / `CADIS_LLM_API_KEY` / `CADIS_LLM_BASE_URL` | unset | `gemini`, `groq` or `openai` (any OpenAI-compatible URL); unset → extractive mode. No default model (free-tier names change) — ADR-019 |
 | `CADIS_LLM_FALLBACK_PROVIDER` / `_MODEL` / `_API_KEY` / `_BASE_URL` | unset | tried when the primary fails (rate limit, outage, timeout, bad reply); planned: `groq` |
 | `CADIS_LLM_TIMEOUT_SECONDS` / `CADIS_LLM_MAX_TOKENS` / `CADIS_LLM_TEMPERATURE` | `30` / `2048` / `0` | per request |
+| `CADIS_LLM_CONTEXT_CHARS` | `16000` | source text sent per question (~4k tokens; fits Groq's free-tier per-minute limit). The best context is cut, never dropped |
 | `CADIS_CHUNK_TOKENS` / `CADIS_CHUNK_OVERLAP` | `200` / `24` | chunk size in embedding tokens. The pipeline also shrinks each section's budget so header + chunk fit the model (MiniLM 256; raise to ~384 with a 512-token BGE model — ADR-011) |
 | `CADIS_CHUNK_HEADER_MAX_TOKENS` / `CADIS_EMBED_BATCH_SIZE` | `40` / `32` | contextual header cap; chunks embedded per batch |
 | `CADIS_RUN_WORKER` | `true` | start the in-process job worker with the app |
@@ -552,7 +554,7 @@ Update this table in the same commit that changes the status.
 | Cross-encoder re-rank | 2 | Done (`8b7d0e8`), 20 candidates |
 | Section soft filter (name resolution, filtered + unfiltered RRF) | 2 | Done (`8b7d0e8`); section lookup top-1 10/10 vs 8/10 without |
 | `/search` + extractive `/query` over collections | 2 | Done (`8b7d0e8`); evaluation at 18,765 chunks (`8fc3b7d`) |
-| LLM client + structured claims | 3 | LLM client done (task 3.1: Gemini → Groq fallback, OpenAI-compatible, ADR-019); structured claims not started |
+| LLM client + structured claims | 3 | Done: LLM client (3.1: Gemini → Groq fallback, OpenAI-compatible, ADR-019) and structured claims (3.2: `answer/generative.py` — sources labelled `S1…`, JSON claims with word-for-word quotes, Pydantic validation, one corrective retry, extractive fallback with `fallback.reason`; quotes located in the source for exact offsets by `answer/verify.py`). Opt-in via `mode: "generative"` until 3.3 |
 | Calculator | 3 | Not started |
 | Verification (quote + NLI + number rule) | 3 | Not started |
 | Query planner (rewrite, multi-hop, comparison, section-targeted sub-questions) | 4 | Not started |

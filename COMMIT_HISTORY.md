@@ -190,3 +190,4 @@ The architecture V1 is based on. Frontend rebuilt in Next.js; backend became
 
 | Hash | Date | Type | Message | Area | Notes |
 |---|---|---|---|---|---|
+| `5f6bd37` | 2026-11-12 | feat(answer) | add LLM client with Gemini → Groq fallback (ADR-019) | `backend/cadis/answer/llm.py`, `config.py`, `api/health.py`, `scripts/llm_check.py`, `.env.example`, tests, docs | New runtime dependency: `httpx`. Keys go in `.env` (git-ignored), never `.env.example`. Tested with real keys: `gemini-3.5-flash` and Groq `openai/gpt-oss-120b`. No provider set → extractive mode, as before. |

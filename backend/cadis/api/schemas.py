@@ -125,4 +125,6 @@ class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     collection_ids: list[str] | None = None
     document_ids: list[str] | None = None
-    mode: str = Field("extractive", pattern="^extractive$")   # "generative" arrives in Phase 3
+    # "generative" needs CADIS_LLM_* and falls back to extractive when unavailable.
+    # Extractive stays the default until claim verification (task 3.3) is in.
+    mode: str = Field("extractive", pattern="^(extractive|generative)$")

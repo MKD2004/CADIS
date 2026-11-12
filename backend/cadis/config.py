@@ -116,6 +116,9 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(30.0, validation_alias=_env("LLM_TIMEOUT_SECONDS"))
     llm_max_tokens: int = Field(2048, validation_alias=_env("LLM_MAX_TOKENS"))
     llm_temperature: float = Field(0.0, validation_alias=_env("LLM_TEMPERATURE"))
+    # Characters of source text sent per question (~4 chars/token). Kept small
+    # enough for Groq's free-tier tokens-per-minute limit.
+    llm_context_chars: int = Field(16000, validation_alias=_env("LLM_CONTEXT_CHARS"))
 
     # ── Background jobs (ADR-013) ──────────────────────────────────────────────
     run_worker: bool = Field(True, validation_alias=_env("RUN_WORKER"))   # in-process worker

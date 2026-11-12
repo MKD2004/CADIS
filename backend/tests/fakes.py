@@ -190,7 +190,8 @@ class FakeReranker:
 
 class FakeLLM:
     """Stand-in for ``answer.llm.LLMClient``: returns queued replies in order
-    (or raises queued exceptions) and records every request."""
+    (or raises queued exceptions) and records every request. A queued callable
+    is called with the messages and its return value used as the reply."""
 
     def __init__(self, replies=(), name="fake:llm"):
         self.name = name
@@ -203,6 +204,8 @@ class FakeLLM:
         if not self.replies:
             raise AssertionError("FakeLLM: no reply queued")
         reply = self.replies.pop(0)
+        if callable(reply):
+            reply = reply(messages)
         if isinstance(reply, Exception):
             raise reply
         return LLMResponse(text=reply, provider="fake", model="llm", attempts=(self.name,))

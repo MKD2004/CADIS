@@ -31,7 +31,7 @@ def clean_state(monkeypatch, tmp_path):
     extractive.passage_cache.clear()
     yield
     get_settings.cache_clear()
-    llm.get_llm_client.cache_clear()
+    getattr(llm.get_llm_client, "cache_clear", lambda: None)()   # a test may have swapped it
     extractive.passage_cache.clear()
 
 

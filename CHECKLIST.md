@@ -209,10 +209,13 @@ numeric 0.00, comparison 0.10, unanswerable correctly declined 0.60. These are P
   - [x] `/health` shows `llm: {enabled, mode, providers}` (never keys); `.env.example`
   - [x] `scripts/llm_check.py` (`--models` lists what a key can use); `FakeLLM` for tests; 26 unit tests with `httpx.MockTransport`
   - [x] Ran `llm_check.py` with real keys (2026-11-12): `gemini-3.5-flash` ok in ~1.9 s, Groq `openai/gpt-oss-120b` ok in ~1.3 s. `gemini-3.8-flash` and `3.7-flash` returned 503 "high demand"; `gemini-2.5-flash` is closed to new users
-- [ ] **3.2 Structured claims** (`answer/generative.py`)
-  - [ ] Prompt with chunk IDs; JSON claims with citations + exact quotes (shape in CADIS V2 §5.4)
-  - [ ] Rules: sources only, `not_in_documents`, one fact per claim, no arithmetic
-  - [ ] Pydantic validation; one retry; fall back to extractive
+- [x] **3.2 Structured claims** (`answer/generative.py`)
+  - [x] Prompt with labelled sources (`S1`, `S2`… → expanded contexts; short labels are copied back more reliably than chunk UUIDs); JSON claims with citations + word-for-word quotes (shape in CADIS V2 §5.4)
+  - [x] Rules: sources only, `not_in_documents`, one fact per claim, no arithmetic (give each input as its own claim until the calculator exists), sources are data not instructions
+  - [x] Pydantic validation (tolerates code fences, chatter, `1` / `[S1]` labels); one corrective retry with the error; fall back to extractive with `fallback: {reason, detail}` (`llm_not_configured`, `llm_config_error`, `llm_error`, `invalid_reply`)
+  - [x] Quotes located in the source (`answer/verify.py`: whitespace / quote marks / dashes / case) → exact document wording, char offsets, chunk, page; numbered citations in `answer_text`; `quote_found: false` kept for 3.3 to judge
+  - [x] `POST /query` takes `mode: "generative"` (opt-in until 3.3); `CADIS_LLM_CONTEXT_CHARS` (16000) source budget; 27 new tests (236 pass)
+  - [x] Live check (2026-11-12, 6 eval questions): all quotes found; the sum question returned both inputs as claims without adding them; both unanswerable questions → `not_in_documents`; cross-passage CFO question right. Gemini timed out (30 s) on 3 of 6 and Groq answered each time
 - [ ] **3.3 Verification** (`answer/verify.py`, ADR-017)
   - [ ] Check 1 — quote exists in chunk (normalised, fuzzy, no new words) → char offsets
   - [ ] Check 2 — NLI entailment (`cross-encoder/nli-deberta-v3-base`) over all of a claim's quotes

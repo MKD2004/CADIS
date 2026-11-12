@@ -129,6 +129,11 @@ curl -X POST localhost:8000/search -H "Content-Type: application/json" \
      -d '{"question": "From the Payment section, what interest applies to late payment?"}'
 curl -X POST localhost:8000/query  -H "Content-Type: application/json" \
      -d '{"question": "How much energy can the Harlow Ridge battery store?"}'
+
+# Phase 3: generated claims with word-for-word quotes (needs CADIS_LLM_* in .env;
+# falls back to extractive mode, and says why in "fallback", if the LLM is unavailable)
+curl -X POST localhost:8000/query  -H "Content-Type: application/json" \
+     -d '{"question": "How much energy can the Harlow Ridge battery store?", "mode": "generative"}'
 ```
 
 Measured on a CPU laptop: 20 PDFs × 105 pages uploaded in one request were all ready
@@ -428,7 +433,7 @@ are listed in `config.py`, each overridable the same way.
 | `/jobs/{id}` · `/jobs/{id}/events` | GET | — | Job state · live progress (SSE) |
 | `/jobs/{id}/retry` | POST | — | Re-queue a failed job |
 | `/search` | POST | `{ question, collection_ids?, document_ids?, k? }` | Ranked chunks with sections, scores, recognised section names, timings |
-| `/query` | POST | `{ question, collection_ids?, document_ids? }` | `{ status, answer_text, claims: [{ text, citations }] }` (extractive for now) |
+| `/query` | POST | `{ question, collection_ids?, document_ids?, mode? }` | `{ status, mode, answer_text, claims: [{ text, citations, checks }], fallback? }`. `mode`: `extractive` (default, exact span) or `generative` (LLM claims; claim support checks arrive in task 3.3) |
 
 V2 errors use `{ "detail": … }` with real status codes. Full design:
 [`ARCHITECTURE_V2.md` §9](ARCHITECTURE_V2.md#9-api).

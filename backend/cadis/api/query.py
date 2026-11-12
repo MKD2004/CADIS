@@ -44,6 +44,7 @@ def search(body: SearchRequest, allowed: list[str] = Depends(get_allowed_collect
 
 @router.post("/query")
 def query(body: QueryRequest, allowed: list[str] = Depends(get_allowed_collections)):
-    """Answer with a citation (extractive mode: an exact span of a document)."""
+    """Answer as cited claims: extractive (an exact span) or generative (LLM claims
+    with word-for-word quotes; falls back to extractive and says why)."""
     return answering.answer(body.question, _scope(body.collection_ids, allowed),
-                            document_ids=body.document_ids)
+                            document_ids=body.document_ids, mode=body.mode)
