@@ -433,7 +433,7 @@ are listed in `config.py`, each overridable the same way.
 | `/jobs/{id}` · `/jobs/{id}/events` | GET | — | Job state · live progress (SSE) |
 | `/jobs/{id}/retry` | POST | — | Re-queue a failed job |
 | `/search` | POST | `{ question, collection_ids?, document_ids?, k? }` | Ranked chunks with sections, scores, recognised section names, timings |
-| `/query` | POST | `{ question, collection_ids?, document_ids?, mode? }` | `{ status, mode, answer_text, claims: [{ text, citations, checks }], fallback? }`. `mode`: `extractive` (default, exact span) or `generative` (LLM claims; claim support checks arrive in task 3.3) |
+| `/query` | POST | `{ question, collection_ids?, document_ids?, mode? }` | `{ status, mode, answer_text, claims: [{ text, citations, checks }], unsupported_claims, fallback? }`. `mode`: `auto` (default: generative when an LLM is configured), `generative` (LLM claims, each checked: quote found, numbers in quotes, NLI entailment, evidence checker) or `extractive` (exact span) |
 
 V2 errors use `{ "detail": … }` with real status codes. Full design:
 [`ARCHITECTURE_V2.md` §9](ARCHITECTURE_V2.md#9-api).

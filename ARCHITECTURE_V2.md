@@ -13,7 +13,8 @@ where the code lives, and how data moves through the system.
 > `POST /query`) run next to the V1 endpoints (`/api/*` from `api/legacy.py`).
 > Phase 3 has started: the LLM client (`answer/llm.py`, Gemini → Groq on free tiers) and
 > structured claims (`answer/generative.py`, `POST /query` with `"mode": "generative"`)
-> are built; the support checks (NLI, number rule) and the calculator are not. The query planner
+> and claim verification (`answer/verify.py`: quote, number rule, NLI, LLM evidence checker)
+> are built; the calculator and streaming are not. The query planner
 > (Phase 4) is not built yet.
 > Section [11](#11-implementation-status) tracks what exists. Update that table as parts
 > are built; task-level progress is in [`CHECKLIST.md`](CHECKLIST.md).
@@ -444,7 +445,7 @@ SQLite settings for this to work with an API and a worker in parallel: WAL journ
 | `GET /jobs/{id}` · `GET /jobs/{id}/events` | — | job state · SSE stream of progress |
 | `GET /documents/{id}/analysis/{module}` | `?page=&page_size=` | stored module result, paginated |
 | `POST /search` | `{ question, collection_ids?, document_ids?, k? }` | ranked chunks (section, page, offsets, score), recognised section names, per-stage timings (Phase 2) |
-| `POST /query` | `{ question, collection_ids, document_ids?, history?, mode? }` | structured claims (below). Phase 2: `mode: "extractive"` only — one claim whose citation is the exact span |
+| `POST /query` | `{ question, collection_ids, document_ids?, history?, mode? }` | structured claims (below). `mode`: `auto` (default: generative when an LLM is configured), `generative`, or `extractive` (one claim whose citation is the exact span). Claims failing the checks move to `unsupported_claims` |
 | `POST /query/stream` | same | SSE: one event per verified claim, then a final summary event |
 | **Legacy** `POST /api/extract` · `/api/process` · `/api/qa-ask` | V1 bodies | V1 responses, until the frontend migration is done |
 
@@ -491,6 +492,8 @@ development). Examples:
 | `CADIS_LLM_PROVIDER` / `CADIS_LLM_MODEL` / `CADIS_LLM_API_KEY` / `CADIS_LLM_BASE_URL` | unset | `gemini`, `groq` or `openai` (any OpenAI-compatible URL); unset → extractive mode. No default model (free-tier names change) — ADR-019 |
 | `CADIS_LLM_FALLBACK_PROVIDER` / `_MODEL` / `_API_KEY` / `_BASE_URL` | unset | tried when the primary fails (rate limit, outage, timeout, bad reply); planned: `groq` |
 | `CADIS_LLM_TIMEOUT_SECONDS` / `CADIS_LLM_MAX_TOKENS` / `CADIS_LLM_TEMPERATURE` | `30` / `2048` / `0` | per request |
+| `CADIS_NLI_MODEL` / `CADIS_VERIFY_NLI` / `CADIS_NLI_THRESHOLD` | `cross-encoder/nli-deberta-v3-base` / `true` / `0.5` | Check 2 entailment model; `nli-deberta-v3-xsmall` is ~4x smaller and scored the same on the trap set |
+| `CADIS_VERIFY_LLM` | `true` | LLM evidence checker: one extra call per answer; can only reject claims; fails open |
 | `CADIS_LLM_CONTEXT_CHARS` | `16000` | source text sent per question (~4k tokens; fits Groq's free-tier per-minute limit). The best context is cut, never dropped |
 | `CADIS_CHUNK_TOKENS` / `CADIS_CHUNK_OVERLAP` | `200` / `24` | chunk size in embedding tokens. The pipeline also shrinks each section's budget so header + chunk fit the model (MiniLM 256; raise to ~384 with a 512-token BGE model — ADR-011) |
 | `CADIS_CHUNK_HEADER_MAX_TOKENS` / `CADIS_EMBED_BATCH_SIZE` | `40` / `32` | contextual header cap; chunks embedded per batch |
@@ -554,9 +557,9 @@ Update this table in the same commit that changes the status.
 | Cross-encoder re-rank | 2 | Done (`8b7d0e8`), 20 candidates |
 | Section soft filter (name resolution, filtered + unfiltered RRF) | 2 | Done (`8b7d0e8`); section lookup top-1 10/10 vs 8/10 without |
 | `/search` + extractive `/query` over collections | 2 | Done (`8b7d0e8`); evaluation at 18,765 chunks (`8fc3b7d`) |
-| LLM client + structured claims | 3 | Done: LLM client (3.1: Gemini → Groq fallback, OpenAI-compatible, ADR-019) and structured claims (3.2: `answer/generative.py` — sources labelled `S1…`, JSON claims with word-for-word quotes, Pydantic validation, one corrective retry, extractive fallback with `fallback.reason`; quotes located in the source for exact offsets by `answer/verify.py`). Opt-in via `mode: "generative"` until 3.3 |
+| LLM client + structured claims | 3 | Done: LLM client (3.1: Gemini → Groq fallback, OpenAI-compatible, ADR-019) and structured claims (3.2: `answer/generative.py` — sources labelled `S1…`, JSON claims with word-for-word quotes, Pydantic validation, one corrective retry, extractive fallback with `fallback.reason`; quotes located in the source for exact offsets by `answer/verify.py`). `mode: "auto"` (default) uses it when an LLM is configured |
 | Calculator | 3 | Not started |
-| Verification (quote + NLI + number rule) | 3 | Not started |
+| Verification (quote + NLI + number rule) | 3 | Done (3.3): fuzzy quote match, number rule, `nli-deberta-v3-base` with sentence widening, LLM evidence checker (can only reject; fails open). Trap set 14/14 caught, 11/11 true kept (`tests/slow/test_trap_claims.py`) |
 | Query planner (rewrite, multi-hop, comparison, section-targeted sub-questions) | 4 | Not started |
 | Analysis rework (stored results, coref, chunked NER, PCA) | 5 | Not started |
 | Production storage, ONNX, auth, limits, monitoring | 6 | Not started |

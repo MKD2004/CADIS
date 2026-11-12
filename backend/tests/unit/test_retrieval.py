@@ -269,18 +269,19 @@ def test_large_k_is_not_capped_by_the_rerank_pool(col, monkeypatch):
     assert len(retrieve("the", [col[0]], k=12).hits) == 12
 
 
-# ── /query in generative mode (Phase 3, task 3.2) ──────────────────────────────
+# ── /query in generative mode (Phase 3, tasks 3.2–3.3) ─────────────────────────
 
-def _cite_storage(messages):
+def _cite_storage(messages, claims=None):
     """A FakeLLM reply citing whichever source label holds the Harlow Ridge storage text."""
     import json
     import re
     user = messages[1]["content"]
     label = next(m.group(1) for m in re.finditer(r"^\[(S\d+)\][^\n]*\n(.*?)(?=^\[S\d+\]|\Z)", user, re.S | re.M)
                  if "1,100 megawatt-hours" in m.group(2))
-    return json.dumps({"status": "answered", "claims": [{
-        "text": "The Harlow Ridge battery can store 1,100 megawatt-hours.",
-        "citations": [{"source": label, "quote": "The system can store 1,100 megawatt-hours of energy"}]}]})
+    claims = claims or [("The Harlow Ridge battery can store 1,100 megawatt-hours.",
+                         "The system can store 1,100 megawatt-hours of energy")]
+    return json.dumps({"status": "answered", "claims": [
+        {"text": text, "citations": [{"source": label, "quote": quote}]} for text, quote in claims]})
 
 
 def test_query_generative_returns_cited_claims(client, col, monkeypatch):
@@ -288,18 +289,21 @@ def test_query_generative_returns_cited_claims(client, col, monkeypatch):
     from fakes import FakeLLM
     fake = FakeLLM([_cite_storage])
     monkeypatch.setattr(llm, "get_llm_client", lambda: fake)
-    body = client.post("/query", json={"question": "How much can the Harlow Ridge battery store?",
-                                       "mode": "generative"}).json()
+    body = client.post("/query", json={"question": "How much can the Harlow Ridge battery store?"}).json()
     assert body["status"] == "answered" and body["mode"] == "generative" and "fallback" not in body
     assert body["answer_text"] == "The Harlow Ridge battery can store 1,100 megawatt-hours [1]."
     cite = body["claims"][0]["citations"][0]
     assert cite["quote_found"] and cite["section_path"] == "Storage" and cite["chunk_id"] in body["used_chunks"]
+    checks = body["claims"][0]["checks"]
+    assert checks["passed"] and checks["premise"] == "sentences"     # "The system" needs the sentence before
+    assert cite["quote"].startswith("The Authority commissioned") and body["unsupported_claims"] == []
     with session_scope() as s:
         from cadis.storage.tables import Document, DocumentText
         v = s.get(Document, cite["document_id"]).current_version
         text = s.get(DocumentText, (cite["document_id"], v)).text
     assert text[cite["char_start"]:cite["char_end"]] == cite["quote"]
-    assert body["timings_ms"]["generate"] >= 0 and body["llm"]["provider"] == "fake"
+    assert body["timings_ms"]["generate"] >= body["timings_ms"]["verify"] >= 0
+    assert body["llm"]["provider"] == "fake" and "timings" not in body
 
 
 def _extractive_finds_nothing(monkeypatch):
@@ -329,3 +333,39 @@ def test_query_generative_falls_back_when_the_llm_fails(client, col, monkeypatch
 
 def test_query_rejects_unknown_modes(client):
     assert client.post("/query", json={"question": "x", "mode": "creative"}).status_code == 422
+
+
+def test_query_generative_hides_unsupported_claims(client, col, monkeypatch):
+    from cadis.answer import llm
+    from fakes import FakeLLM
+    trap = ("The Harlow Ridge battery can store 2,000 megawatt-hours.", "The system can store 1,100 megawatt-hours")
+    true = ("The Harlow Ridge battery can store 1,100 megawatt-hours.", "The system can store 1,100 megawatt-hours")
+    fake = FakeLLM([lambda m: _cite_storage(m, [true, trap])])
+    monkeypatch.setattr(llm, "get_llm_client", lambda: fake)
+    body = client.post("/query", json={"question": "How much can the battery store?"}).json()
+    assert body["status"] == "partially_supported" and len(body["claims"]) == 1
+    assert body["unsupported_claims"][0]["checks"]["unsupported_numbers"] == ["2,000"]
+    assert "2,000" not in body["answer_text"]
+
+
+def test_query_falls_back_when_no_claim_passes(client, col, monkeypatch):
+    from cadis.answer import llm
+    from fakes import FakeLLM
+    _extractive_finds_nothing(monkeypatch)
+    trap = ("Harlow Ridge stores 20% more than planned.", "The system can store 1,100 megawatt-hours")
+    fake = FakeLLM([lambda m: _cite_storage(m, [trap])])
+    monkeypatch.setattr(llm, "get_llm_client", lambda: fake)
+    body = client.post("/query", json={"question": "How much can the battery store?"}).json()
+    assert body["mode"] == "extractive" and body["fallback"]["reason"] == "no_supported_claims"
+    assert body["unsupported_claims"][0]["checks"]["reason"] == "number_not_in_quotes"
+
+
+def test_query_modes(client, col, monkeypatch):
+    from cadis.answer import llm
+    from fakes import FakeLLM
+    _extractive_finds_nothing(monkeypatch)
+    assert client.post("/query", json={"question": "Who won?"}).json()["mode"] == "extractive"   # auto, no LLM
+    fake = FakeLLM([])
+    monkeypatch.setattr(llm, "get_llm_client", lambda: fake)
+    body = client.post("/query", json={"question": "Who won?", "mode": "extractive"}).json()
+    assert body["mode"] == "extractive" and "fallback" not in body and fake.requests == []

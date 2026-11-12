@@ -120,6 +120,18 @@ class Settings(BaseSettings):
     # enough for Groq's free-tier tokens-per-minute limit.
     llm_context_chars: int = Field(16000, validation_alias=_env("LLM_CONTEXT_CHARS"))
 
+    # ── Claim verification (Phase 3; ADR-017) ──────────────────────────────────
+    # Check 2: an NLI cross-encoder judges whether a claim's quotes entail it.
+    # "cross-encoder/nli-deberta-v3-xsmall" is ~4x smaller for low-memory hosts.
+    nli_model: str = Field("cross-encoder/nli-deberta-v3-base", validation_alias=_env("NLI_MODEL"))
+    verify_nli: bool = Field(True, validation_alias=_env("VERIFY_NLI"))        # false → quote + number checks only
+    nli_threshold: float = Field(0.5, validation_alias=_env("NLI_THRESHOLD"))  # entailment probability to pass
+    # Evidence checker: one extra LLM call per answer that can only *reject*
+    # claims NLI let through (overreach like "designated" → "approved",
+    # "would peak" → "cut", wrong comparisons). Fails open: if the call fails,
+    # NLI-passed claims are kept.
+    verify_llm: bool = Field(True, validation_alias=_env("VERIFY_LLM"))
+
     # ── Background jobs (ADR-013) ──────────────────────────────────────────────
     run_worker: bool = Field(True, validation_alias=_env("RUN_WORKER"))   # in-process worker
     job_lease_seconds: int = Field(90, validation_alias=_env("JOB_LEASE_SECONDS"))

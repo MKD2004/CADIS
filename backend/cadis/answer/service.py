@@ -5,9 +5,11 @@ retrieve → expand (small-to-big) → then one of two modes:
 * **extractive** (Phase 2): an exact span of a document, found by the QA
   model. Nothing is generated, so nothing can be invented.
 * **generative** (Phase 3): the hosted LLM writes one-fact claims, each citing
-  word-for-word quotes (``generative.py``). If no LLM is configured, or it
-  fails or keeps replying with invalid JSON, the answer falls back to
-  extractive mode and says why in ``fallback``.
+  word-for-word quotes (``generative.py``), and every claim is verified
+  (``verify.py``). If no LLM is configured, it fails, keeps replying with
+  invalid JSON, or none of its claims pass the checks, the answer falls back
+  to extractive mode and says why in ``fallback``.
+* **auto** (default): generative when an LLM is configured, else extractive.
 
 Both modes return the same shape (ARCHITECTURE_V2 §9): ``status``, ``mode``,
 ``answer_text`` and a list of ``claims`` with ``citations``.
@@ -26,13 +28,15 @@ from cadis.retrieval.retrieve import Retrieval, retrieve
 
 log = logging.getLogger(__name__)
 
-MODES = ("extractive", "generative")
+MODES = ("auto", "extractive", "generative")
 
 
 def answer(question: str, allowed_collection_ids: Sequence[str],
-           document_ids: Sequence[str] | None = None, mode: str = "extractive") -> dict:
+           document_ids: Sequence[str] | None = None, mode: str = "auto") -> dict:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
+    if mode == "auto":
+        mode = "generative" if llm.llm_status()["enabled"] else "extractive"
     t0 = time.perf_counter()
     result = retrieve(question, allowed_collection_ids, document_ids=document_ids)
     contexts = expand(result)
@@ -42,7 +46,7 @@ def answer(question: str, allowed_collection_ids: Sequence[str],
     common = {"used_chunks": [h.chunk_id for h in result.hits], "timings_ms": timings,
               "sections": [t.phrase for t in result.targets]}
 
-    fallback = None
+    fallback, unsupported = None, []
     if mode == "generative":
         try:
             client = llm.get_llm_client()
@@ -57,15 +61,18 @@ def answer(question: str, allowed_collection_ids: Sequence[str],
             try:
                 out = generative.generate(question, contexts, result.hits, client,
                                           budget_chars=get_settings().llm_context_chars)
+                timings.update(out.pop("timings"))
                 timings["generate"] = round((time.perf_counter() - t1) * 1000, 1)
                 return {**out, "mode": "generative", **common}
             except generative.GenerationFailed as e:
                 log.warning("generative answer failed, using extractive mode: %s", e)
                 fallback = {"reason": e.reason, "detail": e.detail}
+                unsupported = e.unsupported_claims
 
     out = _extractive(question, result, contexts, timings)
     if fallback:
         out["fallback"] = fallback
+        out["unsupported_claims"] = unsupported
     return {**out, **common}
 
 

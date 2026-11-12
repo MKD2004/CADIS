@@ -1,6 +1,9 @@
-"""Phase 3 task 3.2: structured claims from the LLM — quote location, reply
-validation, the one retry, citation resolution and the source budget.
-(/query in generative mode, with fallbacks, is tested in test_retrieval.py.)"""
+"""Phase 3 tasks 3.2–3.3: structured claims from the LLM — reply validation,
+the one retry, citation resolution, the source budget — and claim
+verification (quote found, number rule, NLI entailment; ``FakeNLI`` from
+conftest stands in for the model). /query in generative mode, with
+fallbacks, is tested in test_retrieval.py; the real NLI model on trap
+claims in tests/slow/test_trap_claims.py."""
 
 import json
 
@@ -97,7 +100,7 @@ def test_claims_get_exact_quotes_offsets_chunks_and_numbers():
     out, fake = run(reply(
         ("Revenue was ₹50 crore in 2025.", [("S1", "revenue of ₹50 crore in 2025")]),
         ("Costs were ₹30 crore.", [("S1", 'Costs were "₹30 crore"')]),
-        ("It has 120 staff", [("S1", "employs 120 people"), ("S1", "revenue of ₹50 crore in 2025")]),
+        ("It employs 120 people", [("S1", "employs 120 people"), ("S1", "revenue of ₹50 crore in 2025")]),
     ))
     assert out["status"] == "answered"
     c1, c2, c3 = out["claims"]
@@ -108,9 +111,11 @@ def test_claims_get_exact_quotes_offsets_chunks_and_numbers():
     staff = c3["citations"][0]
     assert (staff["chunk_id"], staff["section_path"], staff["page"]) == ("c2", "Staff", 5)
     assert [c["number"] for c in c3["citations"]] == [3, 1]                   # same quote, same number
-    assert all(c["checks"] == {"quote_found": True} and c["calculation"] is None for c in out["claims"])
+    assert all(c["checks"]["passed"] and c["checks"]["supported"] == "entailed"
+               and c["calculation"] is None for c in out["claims"])
     assert out["answer_text"] == ("Revenue was ₹50 crore in 2025 [1]. Costs were ₹30 crore [2]. "
-                                  "It has 120 staff [3][1]")
+                                  "It employs 120 people [3][1]")
+    assert out["unsupported_claims"] == [] and out["timings"]["verify"] >= 0
     assert out["llm"]["sources"] == 1 and len(out["llm"]["calls"]) == 1
 
 
@@ -125,11 +130,14 @@ def test_request_is_json_mode_with_labelled_sources():
     assert user["content"].rstrip().endswith("Reply with the JSON object.")
 
 
-def test_quote_not_in_source_is_kept_but_marked():
-    out, _ = run(reply(("Revenue grew 20%.", [("S1", "revenue grew by 20%")])))
-    cite = out["claims"][0]["citations"][0]
-    assert cite["quote_found"] is False and cite["char_start"] is None
-    assert cite["chunk_id"] == "c1" and out["claims"][0]["checks"]["quote_found"] is False
+def test_claim_with_an_invented_quote_is_not_shown():
+    out, _ = run(reply(("Revenue grew 20%.", [("S1", "revenue grew by 20%")]),
+                       ("Revenue was ₹50 crore.", [("S1", "revenue of ₹50 crore")])))
+    assert out["status"] == "partially_supported"
+    assert [c["text"] for c in out["claims"]] == ["Revenue was ₹50 crore."]
+    assert out["answer_text"] == "Revenue was ₹50 crore [1]."
+    bad = out["unsupported_claims"][0]
+    assert bad["checks"]["reason"] == "quote_not_found" and bad["checks"]["dropped_quotes"] == ["revenue grew by 20%"]
 
 
 def test_not_in_documents_from_the_llm():
@@ -168,10 +176,28 @@ def test_sources_stop_at_the_budget():
 
 
 def test_quotes_are_only_found_in_the_text_the_llm_saw():
-    out, _ = run(reply(("x", [("S1", "two sites")])), budget=len(PART1))
-    assert out["claims"][0]["citations"][0]["quote_found"] is False
+    with pytest.raises(GenerationFailed) as e:
+        run(reply(("x", [("S1", "two sites")])), budget=len(PART1))
+    assert e.value.reason == "no_supported_claims"
+    assert e.value.unsupported_claims[0]["checks"]["reason"] == "quote_not_found"
 
 
 def test_prompt_rules_are_present():
     for rule in ("Use only the sources", "One fact per claim", "word for word", "Never calculate"):
         assert rule in generative.SYSTEM_PROMPT
+
+
+def test_generate_runs_the_checker_on_passed_claims_only(monkeypatch):
+    from cadis.config import get_settings
+    monkeypatch.setenv("CADIS_VERIFY_LLM", "true")
+    get_settings.cache_clear()
+    verdicts = json.dumps({"verdicts": [{"id": 1, "supported": False, "reason": "overreach"}]})
+    out, fake = run(reply(("Revenue was ₹50 crore in 2025.", [("S1", "revenue of ₹50 crore in 2025")]),
+                          ("Costs were ₹30 crore.", [("S1", 'Costs were "₹30 crore"')]),
+                          ("Revenue grew 20%.", [("S1", "revenue grew by 20%")])), verdicts)
+    assert len(fake.requests) == 2
+    checked = fake.requests[1]["messages"][1]["content"]
+    assert "[1] Claim: Revenue was ₹50 crore" in checked and "[2] Claim: Costs" in checked and "20%" not in checked
+    assert out["status"] == "partially_supported" and [c["text"] for c in out["claims"]] == ["Costs were ₹30 crore."]
+    assert sorted(c["checks"]["reason"] for c in out["unsupported_claims"]) == ["checker_rejected", "quote_not_found"]
+    assert out["llm"]["checker"]["provider"] == "fake"

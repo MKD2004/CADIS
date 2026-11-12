@@ -16,7 +16,7 @@ EVAL_DOCS = Path(__file__).resolve().parents[2] / "data" / "eval" / "documents"
 
 
 @pytest.fixture(autouse=True)
-def clean_state(monkeypatch, tmp_path):
+def clean_state(monkeypatch, tmp_path, request):
     """Each test starts with default settings, an empty passage cache and its
     own data directory (so nothing is ever written to ./var)."""
     for key in list(os.environ):
@@ -26,9 +26,14 @@ def clean_state(monkeypatch, tmp_path):
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     monkeypatch.setenv("CADIS_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("CADIS_RUN_WORKER", "false")
+    monkeypatch.setenv("CADIS_VERIFY_LLM", "false")    # tests that want the checker turn it on
     get_settings.cache_clear()
     llm.get_llm_client.cache_clear()
     extractive.passage_cache.clear()
+    if request.node.get_closest_marker("slow") is None:    # claim checks never load the real NLI model
+        from fakes import FakeNLI
+        from cadis.models import registry
+        monkeypatch.setattr(registry, "get_nli", FakeNLI)
     yield
     get_settings.cache_clear()
     getattr(llm.get_llm_client, "cache_clear", lambda: None)()   # a test may have swapped it

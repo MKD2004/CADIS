@@ -552,6 +552,19 @@ quote a real sentence ("revenue of ₹50 crore in 2025") under a claim it does n
 **Why.** Per-claim structure makes each fact checkable; two checks catch both invented
 quotes and misused real quotes.
 
+**Measured (2026-11-12, task 3.3).** On `data/eval/trap_claims.jsonl` (11 true claims, 14
+traps) quote + number rule + `nli-deberta-v3-base` caught 11/14 traps and kept 11/11 true
+claims. `nli-deberta-v3-xsmall` and an ANLI-trained base model missed the same three:
+overreach ("granted Breakthrough Therapy designation" → "approved"; "announced it would
+peak emissions" → "cut emissions") and a number comparison (99.95 % vs. a 99.9 % target
+→ "missed the target"). So the **optional LLM evidence checker is on by default**
+(`CADIS_VERIFY_LLM`): one extra call per answer judges the claims that passed, with the
+surrounding sentences as context for "it"/"the system". It can only reject a claim, never
+write one, and it fails open (NLI-passed claims are kept if the call fails). With it:
+14/14 traps caught, 11/11 true claims kept. When a claim's quotes alone are not entailed,
+NLI is retried once on each quote's sentence plus the sentence before (resolves "the
+system can store …"), and the citation is widened to that text.
+
 **Revisit if** the NLI model's error rate on our trap-claim tests is too high (try a larger
 NLI model or an LLM verifier).
 

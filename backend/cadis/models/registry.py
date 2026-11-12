@@ -63,7 +63,16 @@ def get_reranker():
     return CrossEncoder(get_settings().rerank_model, max_length=512)
 
 
+@lru_cache(maxsize=1)
+def get_nli():
+    """NLI cross-encoder: (premise, hypothesis) → contradiction / entailment /
+    neutral probabilities; label order from ``config.id2label`` (ADR-017)."""
+    from sentence_transformers import CrossEncoder
+    return CrossEncoder(get_settings().nli_model, max_length=512)
+
+
 LOADERS = {
+    "nli": get_nli,
     "spacy": get_nlp,
     "embedder": get_embedder,
     "ner": get_ner_pipe,

@@ -8,21 +8,24 @@ gets one corrective retry, after which ``GenerationFailed`` tells the caller
 to fall back to extractive mode.
 
 Each quote is then located in its source so the citation carries the exact
-document wording, character offsets and the retrieved chunk it falls in.
-Whether a quote really *supports* its claim is task 3.3 (``verify.py``).
+document wording, character offsets and the retrieved chunk it falls in, and
+every claim is verified (``verify.py``: quote found, numbers in the quotes,
+NLI entailment, then optionally an LLM evidence checker). Only claims that pass are shown; the rest are returned as
+``unsupported_claims`` and the status becomes ``partially_supported``.
 """
 
 import json
 import logging
 import re
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from cadis.answer import llm
-from cadis.answer.verify import locate_quote
+from cadis.answer import llm, verify
+from cadis.config import get_settings
 from cadis.ingest.sections import PATH_SEP
 from cadis.retrieval.expand import Context
 from cadis.retrieval.retrieve import RetrievedChunk
@@ -55,10 +58,11 @@ number as its own claim instead.
 class GenerationFailed(Exception):
     """The LLM could not produce a usable answer; use extractive mode instead."""
 
-    def __init__(self, reason: str, detail: str = ""):
+    def __init__(self, reason: str, detail: str = "", unsupported_claims: list | None = None):
         super().__init__(f"{reason}: {detail}" if detail else reason)
-        self.reason = reason          # "llm_error" | "invalid_reply"
+        self.reason = reason          # "llm_error" | "invalid_reply" | "no_supported_claims"
         self.detail = detail
+        self.unsupported_claims = unsupported_claims or []
 
 
 class InvalidReply(ValueError):
@@ -174,11 +178,13 @@ def build_messages(question: str, sources: Sequence[Source]) -> list[dict]:
 
 def generate(question: str, contexts: Sequence[Context], hits: Sequence[RetrievedChunk],
              client: llm.LLMClient, *, budget_chars: int) -> dict:
-    """Ask the LLM for claims and resolve their citations.
+    """Ask the LLM for claims, resolve their citations and verify them.
 
     Returns the answer part of the /query response (``status``, ``answer_text``,
-    ``claims``, ``llm``). Raises ``GenerationFailed`` when no valid reply comes back.
+    ``claims``, ``unsupported_claims``, ``llm``, ``timings``). Raises
+    ``GenerationFailed`` when no valid reply comes back or no claim passes.
     """
+    t0 = time.perf_counter()
     sources = build_sources(contexts, hits, budget_chars)
     by_label = {s.label: s for s in sources}
     messages = build_messages(question, sources)
@@ -203,34 +209,52 @@ def generate(question: str, contexts: Sequence[Context], hits: Sequence[Retrieve
 
     info = {"provider": calls[-1]["provider"], "model": calls[-1]["model"],
             "attempts": list(resp.attempts), "calls": calls, "sources": len(sources)}
+    t1 = time.perf_counter()
+    timings = {"llm": round((t1 - t0) * 1000, 1)}
     if reply.status == "not_in_documents":
-        return {"status": "not_in_documents", "answer_text": "", "claims": [], "llm": info}
+        return {"status": "not_in_documents", "answer_text": "", "claims": [],
+                "unsupported_claims": [], "llm": info, "timings": timings}
+
+    claims = [{"text": rc.text.strip(),
+               "citations": [_resolve(c.source, c.quote, by_label[c.source], hits) for c in rc.citations],
+               "calculation": None} for rc in reply.claims]
+    verify.verify_claims(claims, {s.label: (s.text, s.context.char_start) for s in sources})
+    if get_settings().verify_llm:
+        info["checker"] = verify.check_with_llm([c for c in claims if c["checks"]["passed"]], client)
+    for claim in claims:
+        for cite in claim["citations"]:
+            cite.pop("context", None)
+    timings["verify"] = round((time.perf_counter() - t1) * 1000, 1)
+    passed = [c for c in claims if c["checks"]["passed"]]
+    failed = [c for c in claims if not c["checks"]["passed"]]
+    if failed:
+        log.info("%d of %d claims failed verification: %s", len(failed), len(claims),
+                 [c["checks"]["reason"] for c in failed])
+    if not passed:
+        raise GenerationFailed("no_supported_claims",
+                               f"none of {len(claims)} claims passed the checks", failed)
 
     numbers: dict[tuple, int] = {}
-    claims, parts = [], []
-    for rc in reply.claims:
-        citations = [_resolve(c.source, c.quote, by_label[c.source], hits) for c in rc.citations]
+    parts = []
+    for claim in passed:
         marks = []
-        for cite in citations:
-            key = (cite["document_id"], cite["char_start"], cite["char_end"],
-                   None if cite["quote_found"] else cite["quote"])
-            cite["number"] = numbers.setdefault(key, len(numbers) + 1)
+        for cite in claim["citations"]:
+            cite["number"] = numbers.setdefault((cite["document_id"], cite["char_start"], cite["char_end"]),
+                                                len(numbers) + 1)
             if cite["number"] not in marks:
                 marks.append(cite["number"])
-        claims.append({"text": rc.text.strip(), "citations": citations,
-                       "checks": {"quote_found": all(c["quote_found"] for c in citations)},
-                       "calculation": None})
-        parts.append(_with_marks(rc.text.strip(), marks))
-    return {"status": "answered", "answer_text": " ".join(parts), "claims": claims, "llm": info}
+        parts.append(_with_marks(claim["text"], marks))
+    return {"status": "partially_supported" if failed else "answered", "answer_text": " ".join(parts),
+            "claims": passed, "unsupported_claims": failed, "llm": info, "timings": timings}
 
 
 def _resolve(label: str, quote: str, source: Source, hits: Sequence[RetrievedChunk]) -> dict:
     """A citation with the exact source wording and offsets, when the quote is found."""
     ctx = source.context
-    found = locate_quote(quote, source.text)
+    found = verify.find_quote(quote, source.text)
     if found:
-        start, end = ctx.char_start + found[0], ctx.char_start + found[1]
-        quote = source.text[found[0]:found[1]]
+        start, end = ctx.char_start + found.start, ctx.char_start + found.end
+        quote = source.text[found.start:found.end]
     else:
         start = end = None
     hit = None
@@ -247,6 +271,7 @@ def _resolve(label: str, quote: str, source: Source, hits: Sequence[RetrievedChu
         "section_path": hit.section_path if hit else source.section_path,
         "page": hit.page if hit and hit.page is not None else ctx.page,
         "quote": quote, "char_start": start, "char_end": end, "quote_found": bool(found),
+        "quote_match": found.kind if found else None,
     }
 
 

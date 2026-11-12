@@ -209,3 +209,30 @@ class FakeLLM:
         if isinstance(reply, Exception):
             raise reply
         return LLMResponse(text=reply, provider="fake", model="llm", attempts=(self.name,))
+
+
+class FakeNLI:
+    """NLI cross-encoder stand-in with the real label order
+    (contradiction, entailment, neutral). Entailed when every content word
+    (> 3 letters) of the hypothesis is in the premise; contradicted when the
+    hypothesis says "not"/"never" and the premise does not; neutral otherwise."""
+
+    def __init__(self):
+        from types import SimpleNamespace
+        self.config = SimpleNamespace(id2label={0: "contradiction", 1: "entailment", 2: "neutral"})
+        self.calls = []
+
+    def predict(self, pairs, apply_softmax=False, show_progress_bar=None):
+        self.calls.append(list(pairs))
+        out = []
+        for premise, hypothesis in pairs:
+            p = set(_TOKEN.findall(premise.lower()))
+            h = [w for w in _TOKEN.findall(hypothesis.lower()) if len(w) > 3 or w.isdigit()]
+            negated = {"not", "never"} & set(_TOKEN.findall(hypothesis.lower())) - p
+            if negated:
+                out.append([0.9, 0.05, 0.05])
+            elif all(w in p for w in h):
+                out.append([0.03, 0.94, 0.03])
+            else:
+                out.append([0.1, 0.1, 0.8])
+        return out

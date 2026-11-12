@@ -216,12 +216,14 @@ numeric 0.00, comparison 0.10, unanswerable correctly declined 0.60. These are P
   - [x] Quotes located in the source (`answer/verify.py`: whitespace / quote marks / dashes / case) → exact document wording, char offsets, chunk, page; numbered citations in `answer_text`; `quote_found: false` kept for 3.3 to judge
   - [x] `POST /query` takes `mode: "generative"` (opt-in until 3.3); `CADIS_LLM_CONTEXT_CHARS` (16000) source budget; 27 new tests (236 pass)
   - [x] Live check (2026-11-12, 6 eval questions): all quotes found; the sum question returned both inputs as claims without adding them; both unanswerable questions → `not_in_documents`; cross-passage CFO question right. Gemini timed out (30 s) on 3 of 6 and Groq answered each time
-- [ ] **3.3 Verification** (`answer/verify.py`, ADR-017)
-  - [ ] Check 1 — quote exists in chunk (normalised, fuzzy, no new words) → char offsets
-  - [ ] Check 2 — NLI entailment (`cross-encoder/nli-deberta-v3-base`) over all of a claim's quotes
-  - [ ] Number rule: every number/date/amount appears in a quote or comes from the calculator
-  - [ ] Failed claims removed or marked; status `partially_supported`
-  - [ ] *(optional)* LLM evidence checker
+- [x] **3.3 Verification** (`answer/verify.py`, ADR-017)
+  - [x] Check 1 — quote exists in its source (exact after normalising, then fuzzy: quote words in order, ≤ max(2, n/8) source words skipped, no new words) → exact wording + char offsets; citations with unfound quotes dropped, a claim with none fails
+  - [x] Check 2 — NLI entailment (`cross-encoder/nli-deberta-v3-base`, `registry.get_nli`) over all of a claim's quotes; if the quotes alone fail, once more on each quote's sentence + the sentence before (for "the system", "it"); citations widened to what was checked
+  - [x] Number rule: every number in the claim appears in its quotes (as a value: `1,100` = `1100`; quote-side number words) or in `calculation`; runs before NLI
+  - [x] Failed claims removed from `claims` / `answer_text` into `unsupported_claims` with `checks.reason`; status `partially_supported`; none passed → extractive fallback (`no_supported_claims`)
+  - [x] LLM evidence checker (`CADIS_VERIFY_LLM`, on): one extra call judges the claims that passed, with surrounding context for "it"/"the system"; can only reject; one retry on an unreadable reply; fails open
+  - [x] `mode` defaults to `auto` (generative when an LLM is configured); `CADIS_NLI_MODEL` / `VERIFY_NLI` / `NLI_THRESHOLD` / `VERIFY_LLM`; `FakeNLI` for tests; 264 tests pass
+  - [x] Live run (2026-11-12, 6 eval questions): ~3 s LLM + 3–6 s checks per answer; checker rejected "Apple **agreed** to acquire" (document: "announced it will acquire") → `partially_supported`
 - [ ] **3.4 Calculator** (`answer/calculator.py`, ADR-018)
   - [ ] Extract named values tied to quotes; check each value appears in its quote
   - [ ] LLM returns only the expression (`"a + b"`)
@@ -232,7 +234,7 @@ numeric 0.00, comparison 0.10, unanswerable correctly declined 0.60. These are P
 - [ ] **3.6 Keep extractive mode** ("exact quote only") as an option
 - [ ] **3.7 Update README** — "cannot hallucinate" only true for extractive mode; explain checks
 - [ ] **Frontend:** Ask page with numbered citations (`client/app/ask/`)
-- [ ] Trap-claim test set (e.g. the "20%" example)
+- [x] Trap-claim test set: `data/eval/trap_claims.jsonl` (11 true + 14 traps), `tests/slow/test_trap_claims.py`. Quote + number + NLI catch 11/14 (base, xsmall and an ANLI-trained model all miss the same 3: overreach and number comparison); with the LLM checker **14/14 caught, 11/11 true claims kept**
 - [ ] Run `eval.py`, save `results/phase3.json`
 
 ### Done when
@@ -241,7 +243,7 @@ numeric 0.00, comparison 0.10, unanswerable correctly declined 0.60. These are P
 - [ ] Cross-passage questions answered correctly most of the time
 - [ ] Unanswerable questions return `not_in_documents`
 - [ ] Every shown claim passes both checks
-- [ ] Trap claims are caught by Check 2
+- [x] Trap claims are caught by Check 2 (14/14 with the evidence checker; 11/14 by number rule + NLI alone)
 
 ---
 
