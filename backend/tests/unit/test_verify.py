@@ -47,7 +47,7 @@ def test_sentence_span_with_the_sentence_before():
 # ── the number rule ────────────────────────────────────────────────────────────
 
 def test_numbers_are_compared_as_values():
-    assert set(numbers_in("1,100 MWh, 2.50%, VX-7890 and 17th")) == set(numbers_in("1100 2.5 7890 17"))
+    assert set(numbers_in("1,100 MWh, 2.50%, VX-7890 and 17th")) == set(numbers_in("1100 2.5 17"))   # VX-7890 is a name
     assert set(numbers_in("for four hours", words=True)) == set(numbers_in("4"))
     assert numbers_in("for four hours") == {}                      # words only on the quote side
 
@@ -114,11 +114,83 @@ def test_no_quote_found_fails():
     assert not c["passed"] and c["reason"] == "quote_not_found" and c["quote_found"] is False
 
 
-def test_number_from_the_calculator_is_allowed():
-    calc = {"expression": "a * 2", "inputs": [{"name": "a", "value": "1100"}], "result": "2200"}
-    (c,), _ = check(claim("Two such batteries would store 2,200 megawatt-hours.", "can store 1,100 megawatt-hours",
-                          calculation=calc))
-    assert c["numbers_ok"]
+def calc_claim(text, expression, *inputs, unit=None, extra_quotes=()):
+    """A claim whose number comes from the calculator; ``inputs``: (name, value, unit, quote)."""
+    from cadis.answer.calculator import CalculationError, calculate
+    ins = [{"name": n, "value": v, "unit": u} for n, v, u, _ in inputs]
+    try:
+        calc = calculate(expression, ins, unit)
+    except CalculationError as e:
+        calc = {"kind": "error", "expression": expression, "error": str(e), "inputs": ins}
+    c = claim(text.replace("{result}", str(calc.get("result"))), *[q for *_, q in inputs], *extra_quotes,
+              calculation=calc)
+    return c
+
+
+def test_calculated_claim_passes_without_nli(monkeypatch):
+    nli = registry.get_nli()
+    monkeypatch.setattr(registry, "get_nli", lambda: nli)
+    (c,), (cl,) = check(calc_claim("Two such batteries would store {result} megawatt-hours.", "a * 2",
+                                   ("a", "1,100", "megawatt-hours", "can store 1,100 megawatt-hours")))
+    assert cl["text"] == "Two such batteries would store 2,200 megawatt-hours."
+    assert c["passed"] and c["supported"] == "calculated" and c["premise"] == "calculation" and c["numbers_ok"]
+    assert nli.calls == []                                         # NLI cannot check arithmetic
+    assert cl["citations"][0]["context"].startswith("The Authority")   # for the evidence checker
+
+
+def test_calculation_with_scales_and_number_words():
+    (c,), _ = check(calc_claim("Storage plus power is {result}.", "a + b",
+                               ("a", "1,100", "MW", "store 1,100 megawatt-hours"),
+                               ("b", "four", "MW", "for four hours")))
+    assert c["passed"]
+
+
+@pytest.mark.parametrize("value, reason", [
+    ("1,200", "input_not_in_quote"),          # not the figure in the quote
+    ("1,100 million", "input_not_in_quote"),  # scale word not in the quote
+    ("lots", "calculation_failed"),
+])
+def test_calculation_inputs_must_come_from_their_quotes(value, reason):
+    (c,), _ = check(calc_claim("Two batteries store {result} MWh.", "a * 2",
+                               ("a", value, "MWh", "can store 1,100 megawatt-hours")))
+    assert not c["passed"] and c["reason"] == reason
+
+
+def test_calculation_unit_mismatch_fails():
+    (c,), _ = check(calc_claim("Total {result}.", "a + b", ("a", "1,100", "MWh", "store 1,100 megawatt-hours"),
+                               ("b", "275", "MW", "deliver 275 megawatts")))
+    assert not c["passed"] and c["reason"] == "calculation_failed" and "different units" in c["calculation_error"]
+
+
+def test_comparison_must_be_true():
+    good = calc_claim("The battery stores more MWh than it delivers MW.", "a > b",
+                      ("a", "1,100", "", "store 1,100 megawatt-hours"), ("b", "275", "", "deliver 275 megawatts"))
+    bad = calc_claim("The battery delivers more than it stores.", "b > a",
+                     ("a", "1,100", "", "store 1,100 megawatt-hours"), ("b", "275", "", "deliver 275 megawatts"))
+    (g, b), _ = check(good, bad)
+    assert g["passed"] and not b["passed"] and b["reason"] == "comparison_false"
+
+
+def test_calculated_claim_cannot_slip_in_other_numbers():
+    (c,), _ = check(calc_claim("In 2030 two batteries will store {result} MWh.", "a * 2",
+                               ("a", "1,100", "MWh", "can store 1,100 megawatt-hours")))
+    assert not c["passed"] and c["unsupported_numbers"] == ["2030"]
+
+
+def test_calculation_input_quote_must_be_found():
+    (c,), _ = check(calc_claim("Two batteries store {result} MWh.", "a * 2", ("a", "1,100", "MWh", "stores 1,100 GWh")))
+    assert not c["passed"] and c["reason"] == "quote_not_found"
+
+
+def test_checker_sees_the_calculation():
+    import json
+    from fakes import FakeLLM
+    _, claims = check(calc_claim("Two batteries store {result} MWh.", "a * 2",
+                                 ("a", "1,100", "MWh", "can store 1,100 megawatt-hours")))
+    fake = FakeLLM([json.dumps({"verdicts": [{"id": 1, "supported": True, "reason": "ok"}]})])
+    verify.check_with_llm(claims, fake)
+    assert "Calculation: a * 2 = 2,200 MWh (a = 1,100 MWh)" in fake.requests[0]["messages"][1]["content"]
+    assert "calculator" in fake.requests[0]["messages"][0]["content"]
 
 
 def test_nli_can_be_switched_off(monkeypatch):
@@ -206,3 +278,14 @@ def test_checker_is_not_called_without_claims():
     from fakes import FakeLLM
     fake = FakeLLM([])
     assert verify.check_with_llm([], fake) == {} and fake.requests == []
+
+
+def test_numbers_inside_identifiers_are_not_numbers():
+    assert set(numbers_in("VX-7890 arm: 14.2 months; KC-400 at $42; RX-210")) == set(numbers_in("14.2 42"))
+    assert set(numbers_in("iOS 19 in September 2025, a 5-year plan")) == set(numbers_in("19 2025 5"))
+
+
+def test_calculated_claim_may_name_things_from_the_context():
+    (c,), _ = check(calc_claim("Harlow Ridge (opened May 2024) would store {result} MWh twice over.", "a * 2",
+                               ("a", "1,100", "MWh", "can store 1,100 megawatt-hours")))
+    assert c["passed"]                                            # 2024 is in the sentence before the quote

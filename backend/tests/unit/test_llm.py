@@ -220,3 +220,75 @@ def test_model_optional_only_for_listing(monkeypatch):
 def test_dotenv_is_ignored_in_tests():
     from cadis.config import Settings
     assert Settings.model_config.get("env_file") is None
+
+
+# ── waiting out a short rate limit (free-tier per-minute limits) ───────────────
+
+class Flaky:
+    """An LLMClient stand-in: fails with queued errors, then answers."""
+
+    def __init__(self, name, *errors):
+        self.name, self.errors, self.calls = name, list(errors), 0
+
+    def complete(self, messages, **kw):
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return llm.LLMResponse(text="{}", provider=self.name, model="m")
+
+
+def busy(wait):
+    return llm.LLMUnavailable("rate limited", provider="x", status=429, retry_after=wait)
+
+
+def test_waits_once_for_the_shortest_short_rate_limit():
+    slept = []
+    a, b = Flaky("a", busy(8.0)), Flaky("b", busy(3.6))
+    resp = llm.FallbackClient([a, b], max_wait=10, sleep=slept.append).complete(MSG)
+    assert resp.provider == "b" and resp.attempts == ("a", "b", "b")
+    assert slept == [pytest.approx(3.85)] and (a.calls, b.calls) == (1, 2)
+
+
+@pytest.mark.parametrize("errors, max_wait", [
+    ((busy(30.0), busy(None)), 10),                              # too long / unknown
+    ((busy(3.0), llm.LLMError("bad key", provider="x")), 0),       # waiting switched off
+    ((llm.LLMError("bad key", provider="x"),), 10),              # not a rate limit
+])
+def test_does_not_wait_when_it_should_not(errors, max_wait):
+    slept = []
+    clients = [Flaky(str(i), e) for i, e in enumerate(errors)]
+    with pytest.raises(llm.LLMError):
+        llm.FallbackClient(clients, max_wait=max_wait, sleep=slept.append).complete(MSG)
+    assert slept == []
+
+
+def test_second_failure_after_waiting_is_raised():
+    c = Flaky("a", busy(1.0), busy(1.0))
+    with pytest.raises(llm.LLMUnavailable):
+        llm.FallbackClient([c], max_wait=10, sleep=lambda s: None).complete(MSG)
+    assert c.calls == 2
+
+
+@pytest.mark.parametrize("body, wait", [
+    ({"error": {"message": "Rate limit reached ... Please try again in 3.6s. Need more tokens?"}}, 3.6),
+    ({"error": {"message": "Please try again in 450ms."}}, 0.45),
+    ([{"error": {"code": 429, "details": [{"@type": "RetryInfo", "retryDelay": "15s"}]}}], 15.0),
+    ({"error": {"message": "slow down"}}, None),
+])
+def test_wait_is_read_from_the_error_text(monkeypatch, body, wait):
+    client, _ = _client(monkeypatch, {GEMINI: httpx.Response(429, json=body)}, fallback=False)
+    with pytest.raises(llm.LLMUnavailable) as e:
+        client.complete(MSG)
+    assert e.value.retry_after == (pytest.approx(wait) if wait is not None else None)
+
+
+def test_single_provider_is_wrapped_only_when_waiting_is_on(monkeypatch):
+    monkeypatch.setenv("CADIS_LLM_PROVIDER", "groq")
+    monkeypatch.setenv("CADIS_LLM_MODEL", "m")
+    monkeypatch.setenv("CADIS_LLM_API_KEY", "k")
+    get_settings.cache_clear()
+    assert isinstance(llm.build_llm_client(get_settings()), llm.OpenAICompatibleClient)   # conftest: wait 0
+    monkeypatch.setenv("CADIS_LLM_RETRY_WAIT_SECONDS", "10")
+    get_settings.cache_clear()
+    client = llm.build_llm_client(get_settings())
+    assert isinstance(client, llm.FallbackClient) and client.max_wait == 10 and client.name == "groq:m"

@@ -585,6 +585,18 @@ input.
 **Why.** LLMs make arithmetic slips that look confident. Python arithmetic is exact,
 testable and explainable.
 
+**Implemented (2026-11-13, task 3.4).** A claim that needs arithmetic carries a
+`calculation` instead of plain citations: named inputs (`value` copied from the quote with
+its scale word, `unit`, `source`, `quote`), an `expression`, and `{result}` in the claim
+text. Python fills in the result; the LLM never writes it. Comparisons ("which is larger")
+are assertions — the expression (`a > b`) must be true or the claim is not shown. Units:
+`+ − average min max` and comparisons need the same unit; `× ÷` combine units and the
+result takes the declared unit (price per module × modules → USD). Verification for these
+claims replaces NLI (which cannot check arithmetic) with: every input's quote found, every
+input's value in its quote, the calculator succeeded, and the claim's other numbers are in
+the quotes or their sentences; the evidence checker still reviews the inputs. Live on the
+eval set: every calculated answer was right (9/9).
+
 **Revisit if** questions need maths beyond the allowed functions — extend the function
 list, keep evaluation in Python.
 

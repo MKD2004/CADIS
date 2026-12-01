@@ -28,6 +28,7 @@ Errors:
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -172,32 +173,48 @@ class OpenAICompatibleClient:
 
 
 class FallbackClient:
-    """Tries each client in order until one answers."""
+    """Tries each client in order until one answers.
 
-    def __init__(self, clients: list[LLMClient]):
+    When every client failed and at least one was rate-limited with a short
+    wait (``retry_after`` ≤ ``max_wait`` seconds — free tiers say "try again in
+    3.6s"), it waits once for the shortest such wait and retries that client.
+    """
+
+    def __init__(self, clients: list[LLMClient], max_wait: float = 0.0, sleep=time.sleep):
         if not clients:
             raise ValueError("FallbackClient needs at least one client")
         self.clients = clients
+        self.max_wait = max_wait
+        self._sleep = sleep
         self.name = " → ".join(c.name for c in clients)
 
     def complete(self, messages, *, json_mode=False, max_tokens=None, temperature=None):
+        kwargs = {"json_mode": json_mode, "max_tokens": max_tokens, "temperature": temperature}
         tried: list[str] = []
-        last: LLMError | None = None
+        errors: list[tuple[LLMClient, LLMError]] = []
         for client in self.clients:
             tried.append(client.name)
             try:
-                resp = client.complete(messages, json_mode=json_mode, max_tokens=max_tokens,
-                                       temperature=temperature)
+                resp = client.complete(messages, **kwargs)
             except LLMUnavailable as e:
                 log.warning("LLM %s unavailable: %s", client.name, e)
-                last = e
+                errors.append((client, e))
             except LLMError as e:
                 log.error("LLM %s failed: %s", client.name, e)
-                last = e
+                errors.append((client, e))
             else:
                 return LLMResponse(**{**resp.__dict__, "attempts": tuple(tried)})
-        assert last is not None
-        raise last
+        waits = [(e.retry_after, i) for i, (_, e) in enumerate(errors)
+                 if isinstance(e, LLMUnavailable) and e.retry_after is not None and e.retry_after <= self.max_wait]
+        if waits:
+            wait, i = min(waits)
+            client = errors[i][0]
+            log.info("all LLM providers busy; waiting %.1f s for %s", wait, client.name)
+            self._sleep(wait + 0.25)
+            tried.append(client.name)
+            resp = client.complete(messages, **kwargs)              # a second failure is raised
+            return LLMResponse(**{**resp.__dict__, "attempts": tuple(tried)})
+        raise errors[-1][1]
 
 
 def build_llm_client(settings: Settings,
@@ -239,7 +256,10 @@ def build_llm_client(settings: Settings,
         ))
     if not clients:
         return None
-    return clients[0] if len(clients) == 1 else FallbackClient(clients)
+    wait = settings.llm_retry_wait_seconds
+    if len(clients) == 1 and wait <= 0:
+        return clients[0]
+    return FallbackClient(clients, max_wait=wait)
 
 
 @lru_cache(maxsize=1)
@@ -263,11 +283,20 @@ def llm_status() -> dict:
     return {"enabled": True, "mode": "generative", "providers": client.name.split(" → ")}
 
 
+_WAIT_IN_BODY = re.compile(r'(?:try again in|retryDelay"?\s*:\s*"?)\s*([\d.]+)\s*(ms|s)\b', re.I)
+
+
 def _retry_after(r: httpx.Response) -> float | None:
+    """Seconds to wait: the ``retry-after`` header, else the error text
+    (Groq: "Please try again in 3.6s"; Gemini: ``"retryDelay": "15s"``)."""
     try:
         return float(r.headers["retry-after"])
     except (KeyError, ValueError):
+        pass
+    m = _WAIT_IN_BODY.search(r.text or "")
+    if not m:
         return None
+    return float(m.group(1)) / (1000 if m.group(2).lower() == "ms" else 1)
 
 
 def _error_detail(r: httpx.Response) -> str:

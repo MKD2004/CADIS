@@ -224,12 +224,16 @@ numeric 0.00, comparison 0.10, unanswerable correctly declined 0.60. These are P
   - [x] LLM evidence checker (`CADIS_VERIFY_LLM`, on): one extra call judges the claims that passed, with surrounding context for "it"/"the system"; can only reject; one retry on an unreadable reply; fails open
   - [x] `mode` defaults to `auto` (generative when an LLM is configured); `CADIS_NLI_MODEL` / `VERIFY_NLI` / `NLI_THRESHOLD` / `VERIFY_LLM`; `FakeNLI` for tests; 264 tests pass
   - [x] Live run (2026-11-12, 6 eval questions): ~3 s LLM + 3–6 s checks per answer; checker rejected "Apple **agreed** to acquire" (document: "announced it will acquire") → `partially_supported`
-- [ ] **3.4 Calculator** (`answer/calculator.py`, ADR-018)
-  - [ ] Extract named values tied to quotes; check each value appears in its quote
-  - [ ] LLM returns only the expression (`"a + b"`)
-  - [ ] `ast`-based parser: numbers, `+ - * /`, brackets, sum/average/min/max/percent change — never `eval()`
-  - [ ] `Decimal` for money; unit check and conversion (crore/lakh…); refuse if units don't match
-  - [ ] `calculation` field with expression, inputs, result; citations for every input
+- [x] **3.4 Calculator** (`answer/calculator.py`, ADR-018)
+  - [x] Named inputs tied to quotes (`{name, value, unit, source, quote}`); each value (and scale word) must appear in its quote (`input_not_in_quote`); number words read ("twenty-four")
+  - [x] LLM returns only the expression (`"a + b"`) and writes `{result}` in the claim text; the calculator fills it in
+  - [x] `ast`-based parser: numbers, `+ - * /`, brackets, sum/average/min/max/percent_change, one top-level comparison — never `eval()`; ≤ 200 chars / 60 nodes
+  - [x] `Decimal` throughout; scale words (thousand/million/billion, lakh/crore) applied first; adding / subtracting / averaging / comparing different units refused; × and ÷ combine units and take the declared unit
+  - [x] `calculation` field `{kind, expression, inputs[{name, value, unit, citation}], result, unit}`; inputs are the claim's first citations
+  - [x] Comparisons ("which is larger") as assertions: `a > b` must be true or the claim is not shown (`comparison_false`)
+  - [x] Calculation claims skip NLI (it cannot check arithmetic): quotes found + inputs in quotes + calculator OK + other numbers in quotes/context; the evidence checker sees `a + b = 200 (a = 120 pens, …)`
+  - [x] Number rule ignores digits in identifiers (`VX-7890`, `KC-400`); `CADIS_LLM_RETRY_WAIT_SECONDS` (10): when every provider is rate-limited for ≤ 10 s, wait once and retry
+  - [x] 359 tests pass. Live (2026-11-13, 10 numeric + 10 comparison eval questions): **every answer that used the calculator was right (9/9)** — 6 years, 2.9 billion, 10 points, 8.4 months, 3,000,000, 630,000, 1.5 GW and two comparisons; the rest hit free-tier limits (Gemini daily quota used up, Groq 8,000 tokens/min) or compared without a calculation and were rejected
 - [ ] **3.5 Streaming** — `POST /query/stream` (SSE), one event per verified claim; also `POST /query`
 - [ ] **3.6 Keep extractive mode** ("exact quote only") as an option
 - [ ] **3.7 Update README** — "cannot hallucinate" only true for extractive mode; explain checks

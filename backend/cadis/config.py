@@ -116,6 +116,9 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(30.0, validation_alias=_env("LLM_TIMEOUT_SECONDS"))
     llm_max_tokens: int = Field(2048, validation_alias=_env("LLM_MAX_TOKENS"))
     llm_temperature: float = Field(0.0, validation_alias=_env("LLM_TEMPERATURE"))
+    # When every provider is rate-limited and one says "try again in N s" with
+    # N ≤ this, wait once and retry it (free tiers have per-minute limits). 0 = never wait.
+    llm_retry_wait_seconds: float = Field(10.0, validation_alias=_env("LLM_RETRY_WAIT_SECONDS"))
     # Characters of source text sent per question (~4 chars/token). Kept small
     # enough for Groq's free-tier tokens-per-minute limit.
     llm_context_chars: int = Field(16000, validation_alias=_env("LLM_CONTEXT_CHARS"))

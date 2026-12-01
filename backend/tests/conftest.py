@@ -27,6 +27,7 @@ def clean_state(monkeypatch, tmp_path, request):
     monkeypatch.setenv("CADIS_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("CADIS_RUN_WORKER", "false")
     monkeypatch.setenv("CADIS_VERIFY_LLM", "false")    # tests that want the checker turn it on
+    monkeypatch.setenv("CADIS_LLM_RETRY_WAIT_SECONDS", "0")   # never sleep on a mocked 429
     get_settings.cache_clear()
     llm.get_llm_client.cache_clear()
     extractive.passage_cache.clear()

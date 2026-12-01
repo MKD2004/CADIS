@@ -14,7 +14,7 @@ where the code lives, and how data moves through the system.
 > Phase 3 has started: the LLM client (`answer/llm.py`, Gemini → Groq on free tiers) and
 > structured claims (`answer/generative.py`, `POST /query` with `"mode": "generative"`)
 > and claim verification (`answer/verify.py`: quote, number rule, NLI, LLM evidence checker)
-> are built; the calculator and streaming are not. The query planner
+> and the calculator (`answer/calculator.py`) are built; streaming is not. The query planner
 > (Phase 4) is not built yet.
 > Section [11](#11-implementation-status) tracks what exists. Update that table as parts
 > are built; task-level progress is in [`CHECKLIST.md`](CHECKLIST.md).
@@ -492,6 +492,7 @@ development). Examples:
 | `CADIS_LLM_PROVIDER` / `CADIS_LLM_MODEL` / `CADIS_LLM_API_KEY` / `CADIS_LLM_BASE_URL` | unset | `gemini`, `groq` or `openai` (any OpenAI-compatible URL); unset → extractive mode. No default model (free-tier names change) — ADR-019 |
 | `CADIS_LLM_FALLBACK_PROVIDER` / `_MODEL` / `_API_KEY` / `_BASE_URL` | unset | tried when the primary fails (rate limit, outage, timeout, bad reply); planned: `groq` |
 | `CADIS_LLM_TIMEOUT_SECONDS` / `CADIS_LLM_MAX_TOKENS` / `CADIS_LLM_TEMPERATURE` | `30` / `2048` / `0` | per request |
+| `CADIS_LLM_RETRY_WAIT_SECONDS` | `10` | when every provider is rate-limited and one says "try again in ≤ 10 s", wait once and retry; `0` never waits |
 | `CADIS_NLI_MODEL` / `CADIS_VERIFY_NLI` / `CADIS_NLI_THRESHOLD` | `cross-encoder/nli-deberta-v3-base` / `true` / `0.5` | Check 2 entailment model; `nli-deberta-v3-xsmall` is ~4x smaller and scored the same on the trap set |
 | `CADIS_VERIFY_LLM` | `true` | LLM evidence checker: one extra call per answer; can only reject claims; fails open |
 | `CADIS_LLM_CONTEXT_CHARS` | `16000` | source text sent per question (~4k tokens; fits Groq's free-tier per-minute limit). The best context is cut, never dropped |
@@ -558,7 +559,7 @@ Update this table in the same commit that changes the status.
 | Section soft filter (name resolution, filtered + unfiltered RRF) | 2 | Done (`8b7d0e8`); section lookup top-1 10/10 vs 8/10 without |
 | `/search` + extractive `/query` over collections | 2 | Done (`8b7d0e8`); evaluation at 18,765 chunks (`8fc3b7d`) |
 | LLM client + structured claims | 3 | Done: LLM client (3.1: Gemini → Groq fallback, OpenAI-compatible, ADR-019) and structured claims (3.2: `answer/generative.py` — sources labelled `S1…`, JSON claims with word-for-word quotes, Pydantic validation, one corrective retry, extractive fallback with `fallback.reason`; quotes located in the source for exact offsets by `answer/verify.py`). `mode: "auto"` (default) uses it when an LLM is configured |
-| Calculator | 3 | Not started |
+| Calculator | 3 | Done (3.4): `ast` + `Decimal`, scale words and unit checks, comparisons as assertions; calculation claims checked by inputs-in-quotes instead of NLI. Live: 9/9 calculated answers right |
 | Verification (quote + NLI + number rule) | 3 | Done (3.3): fuzzy quote match, number rule, `nli-deberta-v3-base` with sentence widening, LLM evidence checker (can only reject; fails open). Trap set 14/14 caught, 11/11 true kept (`tests/slow/test_trap_claims.py`) |
 | Query planner (rewrite, multi-hop, comparison, section-targeted sub-questions) | 4 | Not started |
 | Analysis rework (stored results, coref, chunked NER, PCA) | 5 | Not started |

@@ -201,3 +201,76 @@ def test_generate_runs_the_checker_on_passed_claims_only(monkeypatch):
     assert out["status"] == "partially_supported" and [c["text"] for c in out["claims"]] == ["Costs were ₹30 crore."]
     assert sorted(c["checks"]["reason"] for c in out["unsupported_claims"]) == ["checker_rejected", "quote_not_found"]
     assert out["llm"]["checker"]["provider"] == "fake"
+
+
+# ── calculations (task 3.4) ────────────────────────────────────────────────────
+
+def calc_reply(text, expression, *inputs, unit="", citations=()):
+    """inputs: (name, value, unit, source, quote)."""
+    return json.dumps({"status": "answered", "claims": [{
+        "text": text, "citations": [{"source": s, "quote": q} for s, q in citations],
+        "calculation": {"expression": expression, "unit": unit, "inputs": [
+            {"name": n, "value": v, "unit": u, "source": s, "quote": q} for n, v, u, s, q in inputs]}}]})
+
+
+def test_calculation_claim_is_computed_cited_and_verified():
+    out, _ = run(calc_reply("Revenue and costs total ₹{result}.", "a + b",
+                            ("a", "50 crore", "INR", "S1", "revenue of ₹50 crore in 2025"),
+                            ("b", "30 crore", "INR", "S1", "Costs were “₹30 crore”"), unit="INR"))
+    assert out["status"] == "answered"
+    (c,) = out["claims"]
+    assert c["text"] == "Revenue and costs total ₹80 crore."
+    assert c["calculation"]["result"] == "80 crore" and c["calculation"]["kind"] == "value"
+    assert [i["citation"] for i in c["calculation"]["inputs"]] == [1, 2]
+    assert [x["quote"] for x in c["citations"]] == ["revenue of ₹50 crore in 2025", "Costs were “₹30 crore”"]
+    assert c["checks"]["passed"] and c["checks"]["supported"] == "calculated"
+    assert out["answer_text"] == "Revenue and costs total ₹80 crore [1][2]."
+
+
+def test_calculation_refused_by_the_calculator_is_not_shown():
+    with pytest.raises(GenerationFailed) as e:
+        run(calc_reply("Total {result}.", "a + b", ("a", "50 crore", "INR", "S1", "revenue of ₹50 crore"),
+                       ("b", "120", "people", "S1", "employs 120 people")))
+    bad = e.value.unsupported_claims[0]
+    assert bad["checks"]["reason"] == "calculation_failed" and "different units" in bad["calculation"]["error"]
+    assert bad["text"] == "Total {result}."                        # never filled with a made-up number
+
+
+@pytest.mark.parametrize("claim, problem", [
+    ({"text": "Total is 5.", "calculation": {"expression": "a + b", "inputs": [
+        {"name": "a", "value": "2", "source": "S1", "quote": "q"}]}}, "{result}"),
+    ({"text": "Total {result}.", "citations": [{"source": "S1", "quote": "q"}]}, "only for claims with a calculation"),
+    ({"text": "Total {result}.", "calculation": {"expression": "__import__('os')", "inputs": [
+        {"name": "a", "value": "2", "source": "S1", "quote": "q"}]}}, "allowed functions|not allowed"),
+    ({"text": "Total {result}.", "calculation": {"expression": "a + a", "inputs": [
+        {"name": "a", "value": "2", "source": "S1", "quote": "q"}, {"name": "a", "value": "3", "source": "S1", "quote": "q"}]}},
+     "unique"),
+    ({"text": "Total {result}.", "calculation": {"expression": "a", "inputs": [
+        {"name": "a b", "value": "2", "source": "S1", "quote": "q"}]}}, "name"),
+    ({"text": "Total {result}.", "calculation": {"expression": "a", "inputs": [
+        {"name": "a", "value": "2", "source": "S7", "quote": "q"}]}}, "unknown sources"),
+])
+def test_invalid_calculations_are_sent_back(claim, problem):
+    with pytest.raises(InvalidReply, match=problem):
+        parse_reply(json.dumps({"status": "answered", "claims": [claim]}), LABELS)
+
+
+def test_comparison_claim_needs_no_result_and_numeric_values_are_accepted():
+    r = parse_reply(json.dumps({"status": "answered", "claims": [{
+        "text": "Revenue was larger than costs.", "calculation": {"expression": "a > b", "inputs": [
+            {"name": "a", "value": 50, "unit": "crore", "source": 1, "quote": "q"},
+            {"name": "b", "value": "30", "unit": None, "source": "S1", "quote": "q"}]}}]}), LABELS)
+    assert r.claims[0].calculation.inputs[0].value == "50" and r.claims[0].calculation.inputs[1].unit == ""
+
+
+def test_false_comparison_is_not_shown():
+    with pytest.raises(GenerationFailed) as e:
+        run(calc_reply("Costs were larger than revenue.", "b > a",
+                       ("a", "50 crore", "INR", "S1", "revenue of ₹50 crore"),
+                       ("b", "30 crore", "INR", "S1", "Costs were “₹30 crore”")))
+    assert e.value.unsupported_claims[0]["checks"]["reason"] == "comparison_false"
+
+
+def test_prompt_explains_the_calculator():
+    for rule in ("{result}", '"expression"', "percent_change(old, new)", "comparison"):
+        assert rule in generative.SYSTEM_PROMPT
